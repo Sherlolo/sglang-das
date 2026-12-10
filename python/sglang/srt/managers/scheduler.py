@@ -7231,6 +7231,9 @@ def run_scheduler_process(
     display_dp_rank: Optional[int] = None,
     display_moe_ep_rank: Optional[int] = None,
 ):
+    # Initialize device-specific plugin modules on the scheduler's own rank.
+    if os.environ.get("DSV41_1230_BIND_PLUGIN_GPU") == "1":
+        torch.cuda.set_device(gpu_id)
     # Load plugins so hooks can override Scheduler and its dependencies.
     load_plugins()
     dp_rank = resolve_spawn_dp_rank(dp_rank)

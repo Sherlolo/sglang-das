@@ -785,7 +785,10 @@ class DSparkWorkerV2(BaseSpecWorker):
             or self._is_lifecycle_only_pp_prefill_rank
         ):
             return
-        capture_decode_cuda_graph = self._decode_graph_allowed
+        capture_decode_cuda_graph = (
+            self._decode_graph_allowed
+            and os.environ.get("DSV41_1230_DISABLE_DRAFT_GRAPH") != "1"
+        )
         available_mem = self._tp_sync.available_memory_gb(
             SpecTpSyncSite.DSPARK_MEM,
             self.device,
@@ -793,7 +796,21 @@ class DSparkWorkerV2(BaseSpecWorker):
             group=self._draft_graph_group,
         )
         if is_cuda_alike() and capture_decode_cuda_graph:
-            if available_mem < 1.0:
+            min_required = 1.0
+            if _is_hcu and self._draft_is_moe and os.environ.get("DSV41_1230_SYNC_DRAFT_GRAPH") == "1":
+                # EP peers must agree before entering the draft capture collective.
+                # The draft attention TP group can be a singleton under attention DP.
+                parallel = get_parallel()
+                if parallel.ep_size > 1 and parallel.tp_group.world_size > 1:
+                    agreed = torch.tensor(available_mem, dtype=torch.float64, device="cpu")
+                    torch.distributed.all_reduce(
+                        agreed, op=torch.distributed.ReduceOp.MIN, group=parallel.tp_group.cpu_group
+                    )
+                    available_mem = agreed.item()
+                min_required = float(os.environ.get("DSV41_1230_DRAFT_GRAPH_FREE_GB", "1.0"))
+                logger.info("DSpark draft graph collective memory gate %.2f / %.2f GB",
+                            available_mem, min_required)
+            if available_mem < min_required:
                 capture_decode_cuda_graph = False
                 logger.warning(
                     "Disable DSpark draft cuda graph because only %.2f GB GPU "
